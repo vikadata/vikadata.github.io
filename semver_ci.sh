@@ -183,9 +183,9 @@ function _build_docker {
 
     # 打包并推送多平台镜像
     if [[ -n "${CR_PAT}" ]]; then
-      _build_and_push_multiple_platform_docker "ghcr.io" "${target_tag_array[@]}"
+      _build_and_push_multiple_platform_docker "ghcr.io" "${target_tag_array[@]}" || return 1
     fi
-    _build_and_push_multiple_platform_docker "${REGISTRY_SERVER}" "${target_tag_array[@]}"
+    _build_and_push_multiple_platform_docker "${REGISTRY_SERVER}" "${target_tag_array[@]}" || return 1
   else
     echo "Docker Building..."
     TEMP_TAG_NAME="${REGISTRY_NAMESPACE}/$SEMVER_EDITION/$DOCKER_IMAGE_NAME:${RANDOM}"
@@ -204,28 +204,36 @@ function _build_docker {
   fi
 }
 
-# On Build Success Event
-# Request to devops Github Action to Deploy Image
+# DEPLOY_TOKEN is a GitHub App installation token scoped to ops-manager.
+# CR_PAT is only for publishing images to GHCR.
 function _on_build_success {
-  if [[ -n "${CR_PAT}" ]]; then
-   DOCKER_IMAGE=${DOCKER_IMAGE_NAME_FULL}:${DOCKER_IMAGE_TAG}_build${BUILD_NUM}
-   echo "_on_build_success -> $DOCKER_IMAGE , SEMVER_FULL -> ${SEMVER_FULL}"
-   curl --location --request POST "https://api.github.com/repos/${REGISTRY_NAMESPACE}/devops/dispatches" \
-        --header 'Authorization: token '${CR_PAT}'' \
-        --header 'Accept: application/vnd.github.everest-preview+json' \
-	--header 'Content-Type: application/json' \
-	--data '{
-    	"event_type": "deploy",
-	    "client_payload":{
-        	 "SEMVER_FULL":"'${SEMVER_FULL}'",
-       		 "edition": "'${SEMVER_EDITION}'",
-       		 "app": "'${DOCKER_IMAGE_NAME}'",
-       		 "containerName": "'${DOCKER_IMAGE_NAME}'",
-       		 "image": "'${DOCKER_IMAGE}'",
-           "arch": "'$(uname -m)'"
-   		 }
-	}'
+  if [[ -z ${DEPLOY_TOKEN+x} ]]; then
+    echo "DEPLOY_TOKEN not configured, skipping deployment"
+    return 0
   fi
+  : "${DEPLOY_TOKEN:?Empty deployment token}"
+
+  local image="${DOCKER_IMAGE_NAME_FULL:?}:${DOCKER_IMAGE_TAG:?}_build${BUILD_NUM:?}"
+  if [[ ${MULTI_PLATFORM:-} != true ]]; then
+    image+="${TAG_SUFFIX}"
+  fi
+  local payload
+  payload=$(jq -nc \
+    --arg version "${SEMVER_FULL:?}" --arg edition "${SEMVER_EDITION:?}" \
+    --arg app "${DOCKER_IMAGE_NAME:?}" --arg image "$image" --arg arch "$(uname -m)" \
+    '{ref: "development", inputs: {
+      SEMVER_FULL: $version, edition: $edition, app: $app,
+      containerName: $app, image: $image, arch: $arch
+    }}') || return 1
+
+  echo "Dispatching deploy.yaml for $image ($SEMVER_FULL)"
+  curl --fail-with-body -sS -X POST \
+    "https://api.github.com/repos/vikadata/ops-manager/actions/workflows/deploy.yaml/dispatches" \
+    -H "Authorization: Bearer ${DEPLOY_TOKEN}" \
+    -H 'Accept: application/vnd.github+json' \
+    -H 'X-GitHub-Api-Version: 2026-03-10' \
+    -H 'Content-Type: application/json' \
+    --data "$payload"
 }
 
 function _tag_and_push_docker {
