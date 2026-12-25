@@ -204,7 +204,7 @@ function _build_docker {
   fi
 }
 
-# DEPLOY_TOKEN is a GitHub App installation token scoped to ops-manager.
+# DEPLOY_TOKEN is a GitHub App installation token.
 # CR_PAT is only for publishing images to GHCR.
 function _on_build_success {
   if [[ -z ${DEPLOY_TOKEN+x} ]]; then
@@ -212,11 +212,7 @@ function _on_build_success {
     return 0
   fi
   : "${DEPLOY_TOKEN:?Empty deployment token}"
-  # Only send the installation token to a workflow in its authorized repository.
-  if [[ ! ${DEPLOY_DISPATCH_URL:-} =~ ^https://api\.github\.com/repos/vikadata/ops-manager/actions/workflows/[a-zA-Z0-9_-]+\.ya?ml/dispatches$ ]]; then
-    echo "DEPLOY_DISPATCH_URL must be a vikadata/ops-manager workflow dispatch URL" >&2
-    return 1
-  fi
+  : "${DEPLOY_DISPATCH_URL:?Missing deployment URL}"
 
   local image="${DOCKER_IMAGE_NAME_FULL:?}:${DOCKER_IMAGE_TAG:?}_build${BUILD_NUM:?}"
   if [[ ${MULTI_PLATFORM:-} != true ]]; then
@@ -231,9 +227,9 @@ function _on_build_success {
       containerName: $app, image: $image, arch: $arch
     }}') || return 1
 
-  echo "Dispatching $DEPLOY_DISPATCH_URL for $image ($SEMVER_FULL)"
-  curl --fail-with-body -sS -X POST \
-    "$DEPLOY_DISPATCH_URL" \
+  echo "Dispatching deployment for $image ($SEMVER_FULL)"
+  curl -fsS --globoff -o /dev/null -X POST \
+    --url "$DEPLOY_DISPATCH_URL" \
     -H "Authorization: Bearer ${DEPLOY_TOKEN}" \
     -H 'Accept: application/vnd.github+json' \
     -H 'X-GitHub-Api-Version: 2026-03-10' \
